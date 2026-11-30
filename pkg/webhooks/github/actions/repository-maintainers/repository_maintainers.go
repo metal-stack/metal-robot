@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/go-github/v93/github"
+	"github.com/metal-stack/metal-lib/pkg/pointer"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
@@ -96,7 +97,7 @@ func (r *repositoryMaintainers) Handle(ctx context.Context, log *slog.Logger, p 
 	for _, team := range memberships {
 
 		_, err := r.client.GetV3Client().Teams.AddTeamRepoBySlug(ctx, r.client.Organization(), team.teamSlug, r.client.Organization(), p.RepositoryName, github.AddTeamRepoRequest{
-			Permission: &team.permission,
+			Permission: pointer.PointerOrNil(team.permission),
 		})
 		if err != nil {
 			return fmt.Errorf("error adding team membership: %w", err)
