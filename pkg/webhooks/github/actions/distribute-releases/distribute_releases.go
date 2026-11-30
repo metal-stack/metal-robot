@@ -12,7 +12,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/atedja/go-multilock"
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/git"
@@ -196,10 +196,10 @@ func (d *distributeReleases) Handle(ctx context.Context, log *slog.Logger, p *Pa
 
 			once.Do(func() { lock.Unlock() })
 
-			pr, _, err := d.client.GetV3Client().PullRequests.Create(ctx, d.client.Organization(), targetRepoName, &github.NewPullRequest{
+			pr, _, err := d.client.GetV3Client().PullRequests.Create(ctx, d.client.Organization(), targetRepoName, github.CreatePullRequest{
 				Title:               new(commitMessage),
-				Head:                new(prBranch),
-				Base:                new(targetRepo.branch),
+				Head:                prBranch,
+				Base:                targetRepo.branch,
 				Body:                new(d.pullRequestTitle),
 				MaintainerCanModify: new(true),
 			})

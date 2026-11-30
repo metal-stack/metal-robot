@@ -22,7 +22,7 @@ import (
 	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
 	handlerrors "github.com/metal-stack/metal-robot/pkg/webhooks/handlers/errors"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-lib/pkg/pointer"
 )
 
@@ -35,17 +35,19 @@ const (
 	githubActionTyped    string = "typed"
 )
 
-func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg config.WebhookActions) error {
+func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg config.WebhookActions) (*handlers.Registry, error) {
+	registry := handlers.NewRegistry()
+
 	for _, spec := range cfg {
 		c, ok := cs[spec.Client]
 		if !ok {
-			return fmt.Errorf("webhook action client not found: %s", spec.Client)
+			return nil, fmt.Errorf("webhook action client not found: %s", spec.Client)
 		}
 
 		switch clientType := c.(type) {
 		case *clients.Github:
 		default:
-			return fmt.Errorf("action %s only supports github clients, not: %s", spec.Type, clientType)
+			return nil, fmt.Errorf("action %s only supports github clients, not: %s", spec.Type, clientType)
 		}
 
 		client := c.(*clients.Github)
@@ -54,10 +56,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionCreateRepositoryMaintainers:
 			h, err := repository_maintainers.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.RepositoryEvent) (*repository_maintainers.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.RepositoryEvent) (*repository_maintainers.Params, error) {
 				var (
 					action = pointer.SafeDeref(event.Action)
 					repo   = pointer.SafeDeref(event.Repo)
@@ -80,10 +82,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionLabelsOnIssueCreation:
 			h, err := issue_labels_on_creation.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.PullRequestEvent) (*issue_labels_on_creation.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.PullRequestEvent) (*issue_labels_on_creation.Params, error) {
 				var (
 					action      = pointer.SafeDeref(event.Action)
 					repo        = pointer.SafeDeref(event.Repo)
@@ -105,7 +107,7 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}, nil
 			})
 
-			handlers.Register(string(t), path, h, func(event *github.IssuesEvent) (*issue_labels_on_creation.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.IssuesEvent) (*issue_labels_on_creation.Params, error) {
 				var (
 					action = pointer.SafeDeref(event.Action)
 					repo   = pointer.SafeDeref(event.Repo)
@@ -130,10 +132,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionAggregateReleases:
 			h, err := aggregate_releases.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.ReleaseEvent) (*aggregate_releases.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.ReleaseEvent) (*aggregate_releases.Params, error) {
 				var (
 					action  = pointer.SafeDeref(event.Action)
 					repo    = pointer.SafeDeref(event.Repo)
@@ -142,7 +144,7 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 
 					repoName = pointer.SafeDeref(repo.Name)
 					repoURL  = pointer.SafeDeref(repo.HTMLURL)
-					tagName  = pointer.SafeDeref(release.TagName)
+					tagName  = release.TagName
 					login    = pointer.SafeDeref(sender.Login)
 				)
 
@@ -158,7 +160,7 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}, nil
 			})
 
-			handlers.Register(string(t), path, h, func(event *github.PushEvent) (*aggregate_releases.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.PushEvent) (*aggregate_releases.Params, error) {
 				var (
 					created = pointer.SafeDeref(event.Created)
 					ref     = pointer.SafeDeref(event.Ref)
@@ -193,10 +195,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionDistributeReleases:
 			h, err := distribute_releases.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.PushEvent) (*distribute_releases.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.PushEvent) (*distribute_releases.Params, error) {
 				var (
 					created = pointer.SafeDeref(event.Created)
 					ref     = pointer.SafeDeref(event.Ref)
@@ -225,18 +227,18 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionReleaseDraft:
 			h, err := release_drafter.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.ReleaseEvent) (*release_drafter.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.ReleaseEvent) (*release_drafter.Params, error) {
 				var (
 					action  = pointer.SafeDeref(event.Action)
 					repo    = pointer.SafeDeref(event.Repo)
 					release = pointer.SafeDeref(event.Release)
 
 					repoName    = pointer.SafeDeref(repo.Name)
-					tagName     = pointer.SafeDeref(release.TagName)
-					releaseURL  = pointer.SafeDeref(release.HTMLURL)
+					tagName     = release.TagName
+					releaseURL  = release.HTMLURL
 					releaseBody = release.Body
 				)
 
@@ -254,10 +256,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 
 			h2, err := release_drafter.NewAppendMergedPRs(logger, client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h2, func(event *github.PullRequestEvent) (*release_drafter.AppendMergedPrParams, error) {
+			registry.AddHandler(string(t), path, h2, func(event *github.PullRequestEvent) (*release_drafter.AppendMergedPrParams, error) {
 				var (
 					action      = pointer.SafeDeref(event.Action)
 					repo        = pointer.SafeDeref(event.Repo)
@@ -284,25 +286,23 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}
 
 				return &release_drafter.AppendMergedPrParams{
-					Params: release_drafter.Params{
-						RepositoryName:       repoName,
-						ComponentReleaseInfo: pullRequestBody,
-						TagName:              "",
-						ReleaseURL:           "",
-					},
-					Title:  pullRequestTitle,
-					Number: pullRequestNumber,
-					Author: pullRequestLogin,
+					RepositoryName:       repoName,
+					ComponentReleaseInfo: pullRequestBody,
+					TagName:              "",
+					ReleaseURL:           "",
+					Title:                pullRequestTitle,
+					Number:               pullRequestNumber,
+					Author:               pullRequestLogin,
 				}, nil
 			})
 
 		case config.ActionYAMLTranslateReleases:
 			h, err := yaml_translate_releases.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.ReleaseEvent) (*yaml_translate_releases.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.ReleaseEvent) (*yaml_translate_releases.Params, error) {
 				var (
 					action  = pointer.SafeDeref(event.Action)
 					repo    = pointer.SafeDeref(event.Repo)
@@ -311,7 +311,7 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 
 					repoName = pointer.SafeDeref(repo.Name)
 					cloneURL = pointer.SafeDeref(repo.CloneURL)
-					tagName  = pointer.SafeDeref(release.TagName)
+					tagName  = release.TagName
 
 					login = pointer.SafeDeref(sender.Login)
 				)
@@ -331,10 +331,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionProjectItemAddHandler:
 			h, err := project_item_add.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.PullRequestEvent) (*project_item_add.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.PullRequestEvent) (*project_item_add.Params, error) {
 				var (
 					action      = pointer.SafeDeref(event.Action)
 					repo        = pointer.SafeDeref(event.Repo)
@@ -360,7 +360,7 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}, nil
 			})
 
-			handlers.Register(string(t), path, h, func(event *github.IssuesEvent) (*project_item_add.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.IssuesEvent) (*project_item_add.Params, error) {
 				var (
 					action = pointer.SafeDeref(event.Action)
 					repo   = pointer.SafeDeref(event.Repo)
@@ -389,10 +389,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionProjectV2ItemHandler:
 			h, err := project_v2_item.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.ProjectV2ItemEvent) (*project_v2_item.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.ProjectV2ItemEvent) (*project_v2_item.Params, error) {
 				var (
 					action  = pointer.SafeDeref(event.Action)
 					changes = pointer.SafeDeref(event.Changes)
@@ -433,10 +433,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionIssueCommentsHandler:
 			h, err := issue_comments.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *github.IssueCommentEvent) (*issue_comments.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *github.IssueCommentEvent) (*issue_comments.Params, error) {
 				var (
 					action  = pointer.SafeDeref(event.Action)
 					repo    = pointer.SafeDeref(event.Repo)
@@ -482,13 +482,13 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}, nil
 			})
 		default:
-			return fmt.Errorf("handler type not supported: %s", t)
+			return nil, fmt.Errorf("handler type not supported: %s", t)
 		}
 
 		logger.Debug("initialized github webhook action", "name", spec.Type)
 	}
 
-	return nil
+	return registry, nil
 }
 
 func extractTag(payload *github.PushEvent) string {

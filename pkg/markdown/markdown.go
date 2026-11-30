@@ -1,6 +1,7 @@
 package markdown
 
 import (
+	"slices"
 	"strings"
 )
 
@@ -25,9 +26,9 @@ func Parse(content string) *Markdown {
 			isChild := false
 			if level > 0 {
 				allSections := m.allSections()
-				for i := len(allSections) - 1; i >= 0; i-- {
-					if allSections[i].Level < level {
-						allSections[i].SubSections = append(allSections[i].SubSections, currentSection)
+				for _, allSection := range slices.Backward(allSections) {
+					if allSection.Level < level {
+						allSection.SubSections = append(allSection.SubSections, currentSection)
 						isChild = true
 						break
 					}

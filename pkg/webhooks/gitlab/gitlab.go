@@ -19,8 +19,9 @@ var (
 )
 
 type Webhook struct {
-	logger *slog.Logger
-	hook   *glwebhooks.Webhook
+	logger   *slog.Logger
+	hook     *glwebhooks.Webhook
+	registry *handlers.Registry
 }
 
 // NewGitlabWebhook returns a new webhook controller
@@ -30,14 +31,15 @@ func NewGitlabWebhook(logger *slog.Logger, cfg config.Webhook, clients clients.C
 		return nil, err
 	}
 
-	err = initHandlers(logger, clients, cfg.ServePath, cfg.Actions)
+	registry, err := initHandlers(logger, clients, cfg.ServePath, cfg.Actions)
 	if err != nil {
 		return nil, err
 	}
 
 	controller := &Webhook{
-		logger: logger,
-		hook:   hook,
+		logger:   logger,
+		hook:     hook,
+		registry: registry,
 	}
 
 	return controller, nil
@@ -69,7 +71,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"gitlab-username", payload.UserUsername,
 			)
 
-			handlers.Run(logger, request.URL.Path, &payload)
+			w.registry.RunHandlers(logger, request.URL.Path, &payload)
 		default:
 			w.logger.Warn("missing handler for webhook event", "event-type", payload)
 		}

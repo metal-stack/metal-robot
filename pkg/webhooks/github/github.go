@@ -5,7 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-lib/pkg/pointer"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
@@ -13,20 +13,22 @@ import (
 )
 
 type Webhook struct {
-	logger *slog.Logger
-	secret string
+	logger   *slog.Logger
+	secret   string
+	registry *handlers.Registry
 }
 
 // NewGithubWebhook returns a new webhook controller
 func NewGithubWebhook(logger *slog.Logger, cfg config.Webhook, clients clients.ClientMap) (*Webhook, error) {
-	err := initHandlers(logger, clients, cfg.ServePath, cfg.Actions)
+	registry, err := initHandlers(logger, clients, cfg.ServePath, cfg.Actions)
 	if err != nil {
 		return nil, err
 	}
 
 	controller := &Webhook{
-		logger: logger,
-		secret: cfg.Secret,
+		logger:   logger,
+		secret:   cfg.Secret,
+		registry: registry,
 	}
 
 	return controller, nil
@@ -60,7 +62,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-release-name", pointer.SafeDeref(event.Release.Name),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.PullRequestEvent:
 			logger = logger.With(
@@ -71,7 +73,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-pull-request-url", pointer.SafeDeref(event.PullRequest.HTMLURL),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.PushEvent:
 			logger = logger.With(
@@ -82,7 +84,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-ref", pointer.SafeDeref(event.Ref),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.IssuesEvent:
 			logger = logger.With(
@@ -93,7 +95,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-issue-number", pointer.SafeDeref(event.Issue.Number),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.IssueCommentEvent:
 			logger = logger.With(
@@ -104,7 +106,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-issue-number", pointer.SafeDeref(event.Issue.Number),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.RepositoryEvent:
 			logger = logger.With(
@@ -114,7 +116,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		case *github.ProjectV2ItemEvent:
 			logger = logger.With(
@@ -124,7 +126,7 @@ func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
 				"github-v2-item-content-type", pointer.SafeDeref(event.ProjectV2Item.ContentType),
 			)
 
-			handlers.Run(logger, request.URL.Path, event)
+			w.registry.RunHandlers(logger, request.URL.Path, event)
 
 		default:
 			w.logger.Warn("missing handler for webhook event", "event-type", github.WebHookType(request))

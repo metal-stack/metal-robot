@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/Masterminds/semver/v3"
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/markdown"
@@ -359,8 +359,8 @@ func (r *releaseDrafter) releaseInfos(ctx context.Context, log *slog.Logger) (*r
 	}
 
 	var releaseTag string
-	if existingDraft != nil && existingDraft.TagName != nil {
-		releaseTag = *existingDraft.TagName
+	if existingDraft != nil && existingDraft.TagName != "" {
+		releaseTag = existingDraft.TagName
 	} else {
 		releaseTag, err = r.guessNextVersionFromLatestRelease(ctx, log)
 		if err != nil {
@@ -386,13 +386,13 @@ func (r *releaseDrafter) guessNextVersionFromLatestRelease(ctx context.Context, 
 		return "", fmt.Errorf("unable to find latest release: %w", err)
 	}
 
-	if latest != nil && latest.TagName != nil {
-		groups := utils.RegexCapture(utils.SemanticVersionMatcher, *latest.TagName)
+	if latest != nil && latest.TagName != "" {
+		groups := utils.RegexCapture(utils.SemanticVersionMatcher, latest.TagName)
 		t := groups["full_match"]
 		t = strings.TrimPrefix(t, "v")
 		latestTag, err := semver.NewVersion(t)
 		if err != nil {
-			log.Warn("latest release of repository was not a semver tag", "latest-tag", *latest.TagName)
+			log.Warn("latest release of repository was not a semver tag", "latest-tag", latest.TagName)
 		} else {
 			return "v" + latestTag.IncPatch().String(), nil
 		}
@@ -413,7 +413,7 @@ func findExistingReleaseDraft(ctx context.Context, client *clients.Github, repoN
 		}
 
 		for _, release := range releases {
-			if release.Draft != nil && *release.Draft {
+			if release.Draft {
 				return release, nil
 			}
 		}
@@ -429,17 +429,20 @@ func findExistingReleaseDraft(ctx context.Context, client *clients.Github, repoN
 
 func (r *releaseDrafter) createOrUpdateRelease(ctx context.Context, log *slog.Logger, infos *releaseInfos, body string, p *Params) error {
 	if infos.existing != nil {
-		infos.existing.Body = &body
+		newDraft := github.UpdateReleaseRequest{
+			Body:  &body,
+			Draft: new(true),
+		}
 
-		_, _, err := r.client.GetV3Client().Repositories.EditRelease(ctx, r.client.Organization(), r.repoName, infos.existing.GetID(), infos.existing)
+		_, _, err := r.client.GetV3Client().Repositories.UpdateRelease(ctx, r.client.Organization(), r.repoName, infos.existing.GetID(), newDraft)
 		if err != nil {
 			return fmt.Errorf("unable to update release draft: %w", err)
 		}
 
 		log.Info("release draft updated", "version", p.TagName)
 	} else {
-		newDraft := &github.RepositoryRelease{
-			TagName: new(infos.releaseTag),
+		newDraft := github.CreateReleaseRequest{
+			TagName: infos.releaseTag,
 			Name:    new(fmt.Sprintf(r.titleTemplate, infos.releaseTag)),
 			Body:    &body,
 			Draft:   new(true),

@@ -7,7 +7,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -19,24 +19,24 @@ func TestRun(t *testing.T) {
 
 	tests := []struct {
 		name   string
-		testFn func(t *testing.T)
+		testFn func(t *testing.T, registry *handlers.Registry)
 	}{
 		{
 			name: "no events",
-			testFn: func(t *testing.T) {
-				handlers.Run(log, servePath, &github.ReleaseEvent{
+			testFn: func(t *testing.T, registry *handlers.Registry) {
+				registry.RunHandlers(log, servePath, &github.ReleaseEvent{
 					Action: new("open"),
 				})
 			},
 		},
 		{
 			name: "different events",
-			testFn: func(t *testing.T) {
+			testFn: func(t *testing.T, registry *handlers.Registry) {
 				var wg sync.WaitGroup
 
 				wg.Add(2)
 
-				handlers.Register("handler-a", servePath, &noopHandler{}, func(event *github.ReleaseEvent) (*noopHandlerParams, error) {
+				registry.AddHandler("handler-a", servePath, &noopHandler{}, func(event *github.ReleaseEvent) (*noopHandlerParams, error) {
 					require.NotNil(t, event.Action)
 					assert.Equal(t, "open", *event.Action)
 					return &noopHandlerParams{
@@ -47,7 +47,7 @@ func TestRun(t *testing.T) {
 					}, nil
 				})
 
-				handlers.Register("handler-a", servePath, &noopHandler{}, func(event *github.ReleaseEvent) (*noopHandlerParams, error) {
+				registry.AddHandler("handler-a", servePath, &noopHandler{}, func(event *github.ReleaseEvent) (*noopHandlerParams, error) {
 					require.NotNil(t, event.Action)
 					assert.Equal(t, "open", *event.Action)
 					return &noopHandlerParams{
@@ -58,7 +58,7 @@ func TestRun(t *testing.T) {
 					}, nil
 				})
 
-				handlers.Register("handler-b", servePath, &noopHandler{}, func(event *github.RepositoryEvent) (*noopHandlerParams, error) {
+				registry.AddHandler("handler-b", servePath, &noopHandler{}, func(event *github.RepositoryEvent) (*noopHandlerParams, error) {
 					assert.Fail(t, "this should not be called")
 					return &noopHandlerParams{
 						callbackFn: func() error {
@@ -68,7 +68,7 @@ func TestRun(t *testing.T) {
 					}, nil
 				})
 
-				handlers.Register("handler-a", "/different-path/", &noopHandler{}, func(event *github.RepositoryEvent) (*noopHandlerParams, error) {
+				registry.AddHandler("handler-a", "/different-path/", &noopHandler{}, func(event *github.RepositoryEvent) (*noopHandlerParams, error) {
 					assert.Fail(t, "this should not be called")
 					return &noopHandlerParams{
 						callbackFn: func() error {
@@ -78,7 +78,7 @@ func TestRun(t *testing.T) {
 					}, nil
 				})
 
-				handlers.Run(log, servePath, &github.ReleaseEvent{
+				registry.RunHandlers(log, servePath, &github.ReleaseEvent{
 					Action: new("open"),
 				})
 
@@ -88,9 +88,11 @@ func TestRun(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			defer handlers.Clear()
+			registry := handlers.NewRegistry()
 
-			tt.testFn(t)
+			defer registry.Clear()
+
+			tt.testFn(t, registry)
 		})
 	}
 }

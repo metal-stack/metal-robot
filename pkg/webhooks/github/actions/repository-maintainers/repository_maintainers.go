@@ -6,7 +6,7 @@ import (
 	"log/slog"
 	"strings"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
@@ -68,7 +68,7 @@ func (r *repositoryMaintainers) Handle(ctx context.Context, log *slog.Logger, p 
 		description = fmt.Sprintf("Maintainers of %s", p.RepositoryName)
 	)
 
-	_, _, err := r.client.GetV3Client().Teams.CreateTeam(ctx, r.client.Organization(), github.NewTeam{
+	_, _, err := r.client.GetV3Client().Teams.CreateTeam(ctx, r.client.Organization(), github.CreateTeamRequest{
 		Name:        name,
 		Description: new(description),
 		Maintainers: []string{p.Creator},
@@ -95,8 +95,8 @@ func (r *repositoryMaintainers) Handle(ctx context.Context, log *slog.Logger, p 
 
 	for _, team := range memberships {
 
-		_, err := r.client.GetV3Client().Teams.AddTeamRepoBySlug(ctx, r.client.Organization(), team.teamSlug, r.client.Organization(), p.RepositoryName, &github.TeamAddTeamRepoOptions{
-			Permission: team.permission,
+		_, err := r.client.GetV3Client().Teams.AddTeamRepoBySlug(ctx, r.client.Organization(), team.teamSlug, r.client.Organization(), p.RepositoryName, github.AddTeamRepoRequest{
+			Permission: &team.permission,
 		})
 		if err != nil {
 			return fmt.Errorf("error adding team membership: %w", err)

@@ -13,18 +13,20 @@ import (
 	glwebhooks "github.com/go-playground/webhooks/v6/gitlab"
 )
 
-func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg config.WebhookActions) error {
+func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg config.WebhookActions) (*handlers.Registry, error) {
+	registry := handlers.NewRegistry()
+
 	for _, spec := range cfg {
 		c, ok := cs[spec.Client]
 		if !ok {
-			return fmt.Errorf("webhook action client not found: %s", spec.Client)
+			return nil, fmt.Errorf("webhook action client not found: %s", spec.Client)
 		}
 
 		// we only receive webhooks from gitlab but we act on github
 		switch clientType := c.(type) {
 		case *clients.Github:
 		default:
-			return fmt.Errorf("action %s only supports github clients, not: %s", spec.Type, clientType)
+			return nil, fmt.Errorf("action %s only supports github clients, not: %s", spec.Type, clientType)
 		}
 
 		client := c.(*clients.Github)
@@ -33,10 +35,10 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 		case config.ActionAggregateReleases:
 			h, err := aggregate_releases.New(client, spec.Args)
 			if err != nil {
-				return err
+				return nil, err
 			}
 
-			handlers.Register(string(t), path, h, func(event *glwebhooks.TagEventPayload) (*aggregate_releases.Params, error) {
+			registry.AddHandler(string(t), path, h, func(event *glwebhooks.TagEventPayload) (*aggregate_releases.Params, error) {
 				return &aggregate_releases.Params{
 					RepositoryName: event.Repository.Name,
 					RepositoryURL:  event.Repository.URL,
@@ -45,13 +47,13 @@ func initHandlers(logger *slog.Logger, cs clients.ClientMap, path string, cfg co
 				}, nil
 			})
 		default:
-			return fmt.Errorf("handler type not supported: %s", t)
+			return nil, fmt.Errorf("handler type not supported: %s", t)
 		}
 
 		logger.Debug("initialized github webhook action", "name", spec.Type)
 	}
 
-	return nil
+	return registry, nil
 }
 
 func extractTag(payload *glwebhooks.TagEventPayload) string {
