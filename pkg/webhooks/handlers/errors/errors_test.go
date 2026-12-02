@@ -11,8 +11,7 @@ import (
 func TestWorksWithErrorsAs(t *testing.T) {
 	err := handlerrors.Skip("this is a test: %s", "foo")
 
-	var skipErr handlerrors.SkipErr
-	if errors.As(err, &skipErr) {
+	if skipErr, ok := errors.AsType[handlerrors.SkipErr](err); ok {
 		assert.Equal(t, "skipping because: this is a test: foo", skipErr.Error())
 	} else {
 		assert.Fail(t, "unexpected type")

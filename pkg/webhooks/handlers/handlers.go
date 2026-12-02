@@ -9,7 +9,7 @@ import (
 	"time"
 
 	glwebhooks "github.com/go-playground/webhooks/v6/gitlab"
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 
 	handlerrors "github.com/metal-stack/metal-robot/pkg/webhooks/handlers/errors"
 )
@@ -55,25 +55,32 @@ type (
 	eventTypeHandlers = map[anyEventType][]anyHandler
 	anyEventType      = any
 	anyHandler        = any
+
+	Registry struct {
+		handlerMap map[string]eventTypeHandlers
+		mtx        sync.RWMutex
+	}
 )
 
-var (
-	// handlerMap contains a map of handlers grouped by their serve path, which then contains a list of handlers grouped by event type
-	// => e.g. handlerMap["/webhook/path-a"][*github.ReleaseEvent][]{&handler.A{}, &handler.B{}}
-	handlerMap = map[string]eventTypeHandlers{}
-	mtx        sync.RWMutex
-)
+func NewRegistry() *Registry {
+	return &Registry{
+		// handlerMap contains a map of handlers grouped by their serve path, which then contains a list of handlers grouped by event type
+		// => e.g. handlerMap["/webhook/path-a"][*github.ReleaseEvent][]{&handler.A{}, &handler.B{}}
+		handlerMap: map[string]eventTypeHandlers{},
+		mtx:        sync.RWMutex{},
+	}
+}
 
-// Register registers a webhook handler by a given webhook event type. The conversion function transform the content of
+// AddHandler registers a webhook handler by a given webhook event type. The conversion function transform the content of
 // the webhook event into parameters for the handler and is called before the handler invocation.
 // The name is only used for logging purposes and does not need to be identical with any contents from the application config.
-func Register[Event WebhookEvent, Params any, Handler WebhookHandler[Params]](name string, path string, h Handler, convertFn ParamsConversion[Event, Params]) {
-	mtx.Lock()
-	defer mtx.Unlock()
+func (r *Registry) AddHandler[Event WebhookEvent, Params any, Handler WebhookHandler[Params]](name string, path string, h Handler, convertFn ParamsConversion[Event, Params]) {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
 
 	path = trimPath(path)
 
-	handlers, ok := handlerMap[path]
+	handlers, ok := r.handlerMap[path]
 	if !ok {
 		handlers = eventTypeHandlers{}
 	}
@@ -90,17 +97,17 @@ func Register[Event WebhookEvent, Params any, Handler WebhookHandler[Params]](na
 		},
 	})
 
-	handlerMap[path] = handlers
+	r.handlerMap[path] = handlers
 }
 
-// Run triggers all registered handlers asynchronously for the given webhook event type.
-func Run[Event WebhookEvent](log *slog.Logger, path string, e Event) {
-	mtx.RLock()
-	defer mtx.RUnlock()
+// RunHandlers triggers all registered handlers asynchronously for the given webhook event type.
+func (r *Registry) RunHandlers[Event WebhookEvent](log *slog.Logger, path string, e Event) {
+	r.mtx.RLock()
+	defer r.mtx.RUnlock()
 
 	path = trimPath(path)
 
-	eventHandlers, ok := handlerMap[path]
+	eventHandlers, ok := r.handlerMap[path]
 	if !ok {
 		return
 	}
@@ -119,8 +126,7 @@ func Run[Event WebhookEvent](log *slog.Logger, path string, e Event) {
 
 				err := data.invoke(ctx, handlerLog, e)
 				if err != nil {
-					var skipErr handlerrors.SkipErr
-					if errors.As(err, &skipErr) {
+					if _, ok := errors.AsType[handlerrors.SkipErr](err); ok {
 						handlerLog.Debug("skip handling event", "reason", err.Error())
 					} else {
 						handlerLog.Error("error handling event", "error", err)
@@ -134,11 +140,11 @@ func Run[Event WebhookEvent](log *slog.Logger, path string, e Event) {
 }
 
 // Clear can be used to clear all registered handlers. Basically this is only used for testing purposes.
-func Clear() {
-	mtx.Lock()
-	defer mtx.Unlock()
+func (r *Registry) Clear() {
+	r.mtx.Lock()
+	defer r.mtx.Unlock()
 
-	handlerMap = map[string]eventTypeHandlers{}
+	r.handlerMap = map[string]eventTypeHandlers{}
 }
 
 func trimPath(path string) string {

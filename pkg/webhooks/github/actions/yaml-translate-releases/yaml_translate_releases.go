@@ -12,7 +12,7 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/atedja/go-multilock"
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/git"
@@ -164,12 +164,12 @@ func (r *yamlTranslateReleases) Handle(ctx context.Context, log *slog.Logger, p 
 		if frozen {
 			log.Info("not adding to release vector because release is currently frozen")
 
-			_, _, err = r.client.GetV3Client().Issues.CreateComment(ctx, r.client.Organization(), r.repoName, *openPR.Number, &github.IssueComment{
-				Body: new(fmt.Sprintf(":warning: Release `%v` in repository %s (issued by @%s) was rejected because release is currently frozen. Please re-issue the release hook once this branch was merged or unfrozen.",
+			_, _, err = r.client.GetV3Client().Issues.CreateComment(ctx, r.client.Organization(), r.repoName, *openPR.Number, github.IssueCommentRequest{
+				Body: fmt.Sprintf(":warning: Release `%v` in repository %s (issued by @%s) was rejected because release is currently frozen. Please re-issue the release hook once this branch was merged or unfrozen.",
 					p.TagName,
 					p.RepositoryURL,
 					p.Sender,
-				)),
+				),
 			})
 			if err != nil {
 				return fmt.Errorf("unable to create comment for rejected release translation: %w", err)
@@ -252,10 +252,10 @@ func (r *yamlTranslateReleases) Handle(ctx context.Context, log *slog.Logger, p 
 
 	once.Do(func() { r.lock.Unlock() })
 
-	pr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), r.repoName, &github.NewPullRequest{
+	pr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), r.repoName, github.CreatePullRequest{
 		Title:               new("Next release"),
-		Head:                new(r.branch),
-		Base:                new(r.branchBase),
+		Head:                r.branch,
+		Base:                r.branchBase,
 		Body:                new(r.pullRequestTitle),
 		MaintainerCanModify: new(true),
 	})

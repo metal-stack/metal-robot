@@ -6,7 +6,7 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-lib/pkg/pointer"
 )
 
@@ -15,6 +15,7 @@ type CommentCommand string
 const (
 	CommentCommandPrefix                         = "/"
 	CommentCommandBuildFork       CommentCommand = CommentCommandPrefix + "ok-to-build"
+	CommentCommandBuildForkAlias  CommentCommand = CommentCommandPrefix + "ok-to-test"
 	CommentCommandReleaseFreeze   CommentCommand = CommentCommandPrefix + "freeze"
 	CommentCommandReleaseUnfreeze CommentCommand = CommentCommandPrefix + "unfreeze"
 	CommentCommandTag             CommentCommand = CommentCommandPrefix + "tag"
@@ -23,6 +24,7 @@ const (
 var (
 	AllCommentCommands = map[CommentCommand]bool{
 		CommentCommandBuildFork:       true,
+		CommentCommandBuildForkAlias:  true,
 		CommentCommandReleaseFreeze:   true,
 		CommentCommandReleaseUnfreeze: true,
 		CommentCommandTag:             true,
@@ -78,8 +80,8 @@ func FindOpenReleasePR(ctx context.Context, client *github.Client, owner, repo, 
 
 func IsReleaseFreeze(ctx context.Context, client *github.Client, number int, owner, repo string) (bool, error) {
 	options := &github.IssueListCommentsOptions{
-		Direction:   new("desc"),
-		ListOptions: github.ListOptions{PerPage: 100},
+		Direction: new("desc"),
+		PerPage:   100,
 	}
 
 	var comments []*github.IssueComment

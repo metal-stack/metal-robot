@@ -9,7 +9,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/google/go-github/v79/github"
+	"github.com/google/go-github/v93/github"
+	"github.com/metal-stack/metal-lib/pkg/pointer"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/git"
@@ -67,6 +68,12 @@ func (r *IssueCommentsAction) Handle(ctx context.Context, log *slog.Logger, p *P
 		}{
 			{
 				cmd: common.CommentCommandBuildFork,
+				fn: func(_ []string) error {
+					return r.buildForkPR(ctx, log, p)
+				},
+			},
+			{
+				cmd: common.CommentCommandBuildForkAlias,
 				fn: func(_ []string) error {
 					return r.buildForkPR(ctx, log, p)
 				},
@@ -140,10 +147,10 @@ func (r *IssueCommentsAction) buildForkPR(ctx context.Context, log *slog.Logger,
 		return fmt.Errorf("error pushing to target remote repository: %w", err)
 	}
 
-	forkPr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), p.RepositoryName, &github.NewPullRequest{
+	forkPr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), p.RepositoryName, github.CreatePullRequest{
 		Title:               new(forkPrTitle),
-		Head:                new(forkBuildBranch),
-		Base:                pullRequest.Base.Ref,
+		Head:                forkBuildBranch,
+		Base:                pointer.SafeDeref(pullRequest.Base.Ref),
 		Body:                new("Fork build for #" + prNumber + " triggered by @" + p.User),
 		MaintainerCanModify: new(true),
 		Draft:               new(true),
