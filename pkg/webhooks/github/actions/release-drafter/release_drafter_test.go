@@ -1,13 +1,16 @@
-package actions
+package release_drafter
 
 import (
 	"testing"
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/google/go-cmp/cmp"
-	v3 "github.com/google/go-github/v57/github"
-	"go.uber.org/zap/zaptest"
+
+	_ "embed"
 )
+
+//go:embed test/pr-template.md
+var prTemplate string
 
 func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 	tests := []struct {
@@ -28,7 +31,7 @@ func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.4"),
-			componentBody: v3.String(`- Adding new feature
+			componentBody: new(`- Adding new feature
 - Fixed a bug`),
 			priorBody: "",
 			want: `# General
@@ -55,7 +58,7 @@ func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.4"),
-			componentBody:    v3.String(""),
+			componentBody:    new(""),
 			priorBody:        "",
 			want: `# General
 ## Component Releases
@@ -67,7 +70,7 @@ func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.4"),
-			componentBody: v3.String(`- Adding new feature
+			componentBody: new(`- Adding new feature
 - Fixed a bug`),
 			priorBody: `# General
 ## Component Releases
@@ -87,7 +90,7 @@ func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.5"),
-			componentBody:    v3.String(`## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n`),
+			componentBody:    new(`## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n`),
 			priorBody: `# General
 ## Component Releases
 ### metal-test v0.1.0
@@ -110,7 +113,7 @@ func TestReleaseDrafter_updateReleaseBody(t *testing.T) {
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.5"),
-			componentBody:    v3.String(`## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n`),
+			componentBody:    new(`## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n`),
 			priorBody: `# General
 ## Component Releases
 ### metal-test v0.1.0
@@ -134,7 +137,7 @@ Some description
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.5"),
-			componentBody:    v3.String("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
+			componentBody:    new("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
 			priorBody: `# General
 ## Component Releases
 ### metal-test v0.1.0
@@ -160,7 +163,7 @@ Some description
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.5"),
-			componentBody:    v3.String("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
+			componentBody:    new("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
 			releaseURL:       "https://some-url",
 			want: `# General
 ## Required Actions
@@ -175,7 +178,7 @@ Some description
 			org:              "metal-stack",
 			component:        "metal-robot",
 			componentVersion: semver.MustParse("0.2.5"),
-			componentBody:    v3.String("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```\r\n```BREAKING_CHANGE\r\nAPI has changed\r\n```"),
+			componentBody:    new("## General Changes\r\n\r\n* Fix (#123) @Gerrit91\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```\r\n```BREAKING_CHANGE\r\nAPI has changed\r\n```"),
 			releaseURL:       "https://some-url",
 			want: `# General
 ## Breaking Changes
@@ -186,12 +189,42 @@ Some description
 ### metal-robot v0.2.5
 * Fix (metal-stack/metal-robot#123) @Gerrit91`,
 		},
+		{
+			name:             "prevent pull request template with HTML body to be interpreted as release notes",
+			headline:         "General",
+			org:              "metal-stack",
+			component:        "metal-robot",
+			componentVersion: semver.MustParse("0.2.4"),
+			componentBody:    new(prTemplate),
+			priorBody:        "",
+			want: `# General
+## Component Releases
+### metal-robot v0.2.4`,
+		},
+		{
+			name:             "similar namings of a repo",
+			headline:         "General",
+			org:              "metal-stack",
+			component:        "metal-api",
+			componentVersion: semver.MustParse("0.2.4"),
+			componentBody:    new(`- Something`),
+			priorBody: `# General
+## Component Releases
+### metal-apiserver v0.11.7
+- Adding new feature
+- Fixed a bug`,
+			want: `# General
+## Component Releases
+### metal-apiserver v0.11.7
+- Adding new feature
+- Fixed a bug
+### metal-api v0.2.4
+- Something`,
+		},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			r := &releaseDrafter{
-				logger:        zaptest.NewLogger(t).Sugar(),
 				client:        nil,
 				draftHeadline: tt.headline,
 			}
@@ -215,7 +248,7 @@ func Test_releaseDrafter_appendPullRequest(t *testing.T) {
 		org         string
 		repo        string
 		title       string
-		number      int64
+		number      int
 		author      string
 		prBody      *string
 		priorBody   string
@@ -291,11 +324,23 @@ Some description
 			number:    11,
 			author:    "metal-robot",
 			priorBody: "",
-			prBody:    v3.String("This is a new feature\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
+			prBody:    new("This is a new feature\r\n```ACTIONS_REQUIRED\r\nAPI has changed\r\n```"),
 			want: `# General
 ## Required Actions
 * API has changed (metal-stack/metal-robot#11)
 # Merged Pull Requests
+* Some new feature (metal-stack/metal-robot#11) @metal-robot`,
+		},
+		{
+			name:      "ignore empty code blocks",
+			org:       "metal-stack",
+			repo:      "metal-robot",
+			title:     "Some new feature",
+			number:    11,
+			author:    "metal-robot",
+			priorBody: "",
+			prBody:    new("This is a new feature\r\n```ACTIONS_REQUIRED\r\n\r\n```"),
+			want: `# Merged Pull Requests
 * Some new feature (metal-stack/metal-robot#11) @metal-robot`,
 		},
 		{
@@ -306,20 +351,45 @@ Some description
 			number:    11,
 			author:    "metal-robot",
 			priorBody: "",
-			prBody:    v3.String("This is a new feature\r\n```BREAKING_CHANGE\r\nAPI has changed\r\n```"),
+			prBody:    new("This is a new feature\r\n```BREAKING_CHANGE\r\nAPI has changed\r\n```"),
 			want: `# General
 ## Breaking Changes
 * API has changed (metal-stack/metal-robot#11)
 # Merged Pull Requests
 * Some new feature (metal-stack/metal-robot#11) @metal-robot`,
 		},
+		{
+			name:      "prevent pull request template with HTML body to be interpreted as release notes",
+			org:       "metal-stack",
+			repo:      "metal-robot",
+			title:     "Some new feature",
+			number:    11,
+			author:    "metal-robot",
+			priorBody: "",
+			prBody:    &prTemplate,
+			want: `# Merged Pull Requests
+* Some new feature (metal-stack/metal-robot#11) @metal-robot`,
+		},
+		{
+			name:      "creating fresh release draft with noteworthy code block",
+			org:       "metal-stack",
+			repo:      "metal-robot",
+			title:     "Some new feature",
+			number:    11,
+			author:    "metal-robot",
+			priorBody: "",
+			prBody:    new("This is a new feature\r\n```NOTEWORTHY\r\nThis is important\r\n```"),
+			want: `# General
+## Noteworthy
+* This is important (metal-stack/metal-robot#11)
+# Merged Pull Requests
+* Some new feature (metal-stack/metal-robot#11) @metal-robot`,
+		},
 	}
 	for _, tt := range tests {
-		tt := tt
 		t.Run(tt.name, func(t *testing.T) {
 			t.Run(tt.name, func(t *testing.T) {
 				r := &releaseDrafter{
-					logger:        zaptest.NewLogger(t).Sugar(),
 					client:        nil,
 					prHeadline:    "Merged Pull Requests",
 					draftHeadline: "General",

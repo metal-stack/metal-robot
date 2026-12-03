@@ -1,8 +1,9 @@
-package actions
+package distribute_releases
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"sync"
@@ -11,23 +12,23 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/atedja/go-multilock"
-	v3 "github.com/google/go-github/v57/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/git"
+	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
+	handlerrors "github.com/metal-stack/metal-robot/pkg/webhooks/handlers/errors"
 	filepatchers "github.com/metal-stack/metal-robot/pkg/webhooks/modifiers/file-patchers"
 	"github.com/mitchellh/mapstructure"
-	"go.uber.org/zap"
 	"golang.org/x/sync/errgroup"
 )
 
-type distributeReleaseParams struct {
+type Params struct {
 	RepositoryName string
 	TagName        string
 }
 
 type distributeReleases struct {
-	logger                *zap.SugaredLogger
 	client                *clients.Github
 	commitMessageTemplate string
 	branchTemplate        string
@@ -39,10 +40,11 @@ type distributeReleases struct {
 
 type targetRepo struct {
 	patches []filepatchers.Patcher
+	branch  string
 	url     string
 }
 
-func newDistributeReleases(logger *zap.SugaredLogger, client *clients.Github, rawConfig map[string]any) (*distributeReleases, error) {
+func New(client *clients.Github, rawConfig map[string]any) (handlers.WebhookHandler[*Params], error) {
 	var (
 		commitMessageTemplate = "Bump %s to version %s"
 		branchTemplate        = "auto-generate/%s"
@@ -50,7 +52,7 @@ func newDistributeReleases(logger *zap.SugaredLogger, client *clients.Github, ra
 	)
 
 	var typedConfig config.DistributeReleasesConfig
-	err := mapstructure.Decode(rawConfig, &typedConfig)
+	err := mapstructure.Decode(rawConfig, &typedConfig) // nolint:musttag
 	if err != nil {
 		return nil, err
 	}
@@ -83,14 +85,19 @@ func newDistributeReleases(logger *zap.SugaredLogger, client *clients.Github, ra
 			patches = append(patches, patcher)
 		}
 
+		branch := "master"
+		if t.Branch != "" {
+			branch = t.Branch
+		}
+
 		targetRepos[t.RepositoryName] = targetRepo{
 			url:     t.RepositoryURL,
+			branch:  branch,
 			patches: patches,
 		}
 	}
 
 	return &distributeReleases{
-		logger:                logger,
 		client:                client,
 		branchTemplate:        branchTemplate,
 		commitMessageTemplate: commitMessageTemplate,
@@ -101,35 +108,31 @@ func newDistributeReleases(logger *zap.SugaredLogger, client *clients.Github, ra
 	}, nil
 }
 
-// DistributeRelease applies the actions to a given list of target repositories after a push or release trigger on the source repository
-func (d *distributeReleases) DistributeRelease(ctx context.Context, p *distributeReleaseParams) error {
+// Handle can apply file patches in other repositories, when a repository creates a release
+func (d *distributeReleases) Handle(ctx context.Context, log *slog.Logger, p *Params) error {
 	if p.RepositoryName != d.repoName {
-		d.logger.Debugw("skip applying release actions to target repos, not triggered by source repo", "source-repo", d.repoName, "trigger-repo", p.RepositoryName, "tag", p.TagName)
-		return nil
+		return handlerrors.Skip("only acting on repository %s", d.repoName)
 	}
 
-	tag := p.TagName
-	if !strings.HasPrefix(tag, "v") {
-		d.logger.Debugw("skip applying release actions to target repos because release tag not starting with v", "source-repo", p.RepositoryName, "tag", p.TagName)
-		return nil
-	}
+	var (
+		tag     = p.TagName
+		trimmed = strings.TrimPrefix(tag, "v")
+	)
 
-	trimmed := strings.TrimPrefix(tag, "v")
+	log = log.With("tag", p.TagName)
 
 	parsedVersion, err := semver.NewVersion(trimmed)
 	if err != nil {
-		d.logger.Infow("skip applying release actions to target repos because not a valid semver release tag", "source-repo", d.repoName, "trigger-repo", p.RepositoryName, "tag", p.TagName)
-		return nil //nolint:nilerr
+		return handlerrors.Skip("not adding to release vector because not a valid semver release tag: %w", err)
 	}
 
 	if parsedVersion.Prerelease() != "" {
-		d.logger.Infow("skip applying release actions to target repos because is a pre-release", "source-repo", d.repoName, "trigger-repo", p.RepositoryName, "tag", p.TagName)
-		return nil //nolint:nilerr
+		return handlerrors.Skip("skip distribute release action because is a pre-release")
 	}
 
 	token, err := d.client.GitToken(ctx)
 	if err != nil {
-		return fmt.Errorf("error creating git token %w", err)
+		return fmt.Errorf("error creating git token: %w", err)
 	}
 
 	var targetRepos []string
@@ -139,13 +142,16 @@ func (d *distributeReleases) DistributeRelease(ctx context.Context, p *distribut
 	lock := multilock.New(targetRepos...)
 
 	g, _ := errgroup.WithContext(ctx)
+
 	for targetRepoName, targetRepo := range d.targetRepos {
-		targetRepoName := targetRepoName
-		targetRepo := targetRepo
 		g.Go(func() error {
+			log = log.With("target-repo", targetRepoName)
+
+			log.Info("applying patch actions")
+
 			repoURL, err := url.Parse(targetRepo.url)
 			if err != nil {
-				return err
+				return fmt.Errorf("unable to parse repository url: %w", err)
 			}
 			repoURL.User = url.UserPassword("x-access-token", token)
 
@@ -158,7 +164,7 @@ func (d *distributeReleases) DistributeRelease(ctx context.Context, p *distribut
 
 			r, err := git.ShallowClone(repoURL.String(), prBranch, 1)
 			if err != nil {
-				return err
+				return fmt.Errorf("unable to shallow clone repository: %w", err)
 			}
 
 			reader := func(file string) ([]byte, error) {
@@ -172,37 +178,37 @@ func (d *distributeReleases) DistributeRelease(ctx context.Context, p *distribut
 			for _, patch := range targetRepo.patches {
 				err = patch.Apply(reader, writer, tag)
 				if err != nil {
-					return fmt.Errorf("error applying repo updates %w", err)
+					return fmt.Errorf("error applying repo updates: %w", err)
 				}
 			}
 
 			commitMessage := fmt.Sprintf(d.commitMessageTemplate, p.RepositoryName, tag)
 			hash, err := git.CommitAndPush(r, commitMessage)
 			if err != nil {
-				if errors.Is(err, git.NoChangesError) {
-					d.logger.Debugw("skip applying release actions to target repo because nothing changed", "source-repo", p.RepositoryName, "target-repo", targetRepoName, "tag", p.TagName)
+				if errors.Is(err, git.ErrNoChanges) {
+					log.Debug("skip pushing to target repo because nothing changed")
 					return nil
 				}
 				return fmt.Errorf("error applying release updates %w", err)
 			}
 
-			d.logger.Infow("pushed to target repo", "source-repo", p.RepositoryName, "target-repo", targetRepoName, "release", tag, "branch", prBranch, "hash", hash)
+			log.Info("pushed to target repo", "branch", prBranch, "hash", hash)
 
 			once.Do(func() { lock.Unlock() })
 
-			pr, _, err := d.client.GetV3Client().PullRequests.Create(ctx, d.client.Organization(), targetRepoName, &v3.NewPullRequest{
-				Title:               v3.String(commitMessage),
-				Head:                v3.String(prBranch),
-				Base:                v3.String("master"),
-				Body:                v3.String(d.pullRequestTitle),
-				MaintainerCanModify: v3.Bool(true),
+			pr, _, err := d.client.GetV3Client().PullRequests.Create(ctx, d.client.Organization(), targetRepoName, github.CreatePullRequest{
+				Title:               new(commitMessage),
+				Head:                prBranch,
+				Base:                targetRepo.branch,
+				Body:                new(d.pullRequestTitle),
+				MaintainerCanModify: new(true),
 			})
 			if err != nil {
 				if !strings.Contains(err.Error(), "A pull request already exists") {
-					return err
+					return fmt.Errorf("unable to create pull request: %w", err)
 				}
 			} else {
-				d.logger.Infow("created pull request for target repo", "source-repo", p.RepositoryName, "target-repo", targetRepoName, "release", tag, "url", pr.GetURL())
+				log.Info("created pull request for target repo", "url", pr.GetURL())
 			}
 
 			return nil
@@ -210,7 +216,7 @@ func (d *distributeReleases) DistributeRelease(ctx context.Context, p *distribut
 	}
 
 	if err := g.Wait(); err != nil {
-		d.logger.Errorw("errors occurred while applying release actions to target repos", "error", err)
+		log.Error("errors occurred while applying release actions to target repos", "error", err)
 	}
 
 	return nil

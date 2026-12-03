@@ -1,8 +1,9 @@
-package actions
+package yaml_translate_releases
 
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"net/url"
 	"strings"
 	"sync"
@@ -11,17 +12,18 @@ import (
 
 	"github.com/Masterminds/semver/v3"
 	"github.com/atedja/go-multilock"
-	v3 "github.com/google/go-github/v57/github"
+	"github.com/google/go-github/v93/github"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
 	"github.com/metal-stack/metal-robot/pkg/git"
+	"github.com/metal-stack/metal-robot/pkg/webhooks/github/actions/common"
+	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
+	handlerrors "github.com/metal-stack/metal-robot/pkg/webhooks/handlers/errors"
 	filepatchers "github.com/metal-stack/metal-robot/pkg/webhooks/modifiers/file-patchers"
 	"github.com/mitchellh/mapstructure"
-	"go.uber.org/zap"
 )
 
 type yamlTranslateReleases struct {
-	logger                *zap.SugaredLogger
 	client                *clients.Github
 	branch                string
 	branchBase            string
@@ -44,13 +46,14 @@ type yamlFrom struct {
 	yamlPath string
 }
 
-type yamlTranslateReleaseParams struct {
+type Params struct {
 	RepositoryName string
 	RepositoryURL  string
 	TagName        string
+	Sender         string
 }
 
-func newYAMLTranslateReleases(logger *zap.SugaredLogger, client *clients.Github, rawConfig map[string]any) (*yamlTranslateReleases, error) {
+func New(client *clients.Github, rawConfig map[string]any) (handlers.WebhookHandler[*Params], error) {
 	var (
 		branch                = "develop"
 		branchBase            = "master"
@@ -59,7 +62,7 @@ func newYAMLTranslateReleases(logger *zap.SugaredLogger, client *clients.Github,
 	)
 
 	var typedConfig config.YAMLTranslateReleasesConfig
-	err := mapstructure.Decode(rawConfig, &typedConfig)
+	err := mapstructure.Decode(rawConfig, &typedConfig) // nolint:musttag
 	if err != nil {
 		return nil, err
 	}
@@ -99,12 +102,10 @@ func newYAMLTranslateReleases(logger *zap.SugaredLogger, client *clients.Github,
 			for _, m := range t.To {
 				to, err := filepatchers.InitPatcher(m)
 				if err != nil {
-					fmt.Println("1")
 					return nil, err
 				}
 				yt.to = append(yt.to, to)
 			}
-			fmt.Println("2")
 
 			ts, ok := translationMap[n]
 			if !ok {
@@ -116,7 +117,6 @@ func newYAMLTranslateReleases(logger *zap.SugaredLogger, client *clients.Github,
 	}
 
 	return &yamlTranslateReleases{
-		logger:                logger,
 		client:                client,
 		branch:                branch,
 		branchBase:            branchBase,
@@ -129,20 +129,54 @@ func newYAMLTranslateReleases(logger *zap.SugaredLogger, client *clients.Github,
 	}, nil
 }
 
-// TranslateRelease translates contents from one repository to another repository
-func (r *yamlTranslateReleases) translateRelease(ctx context.Context, p *yamlTranslateReleaseParams) error {
+// Handle adds a repository release to a release vector repository considering the contents of the released repository,
+// e.g. you can take file contents from the release repository and patch this into a certain place of the release vector repository.
+// this is similar to aggregate releases but a bit more sophisticated because you can use file contents of the release repository.
+func (r *yamlTranslateReleases) Handle(ctx context.Context, log *slog.Logger, p *Params) error {
+	log = log.With("target-repository-name", r.repoName, "tag", p.TagName)
+
 	translations, ok := r.translationMap[p.RepositoryName]
 	if !ok {
-		r.logger.Debugw("skip applying translate release actions to aggregation repo, not in list of source repositories", "target-repo", r.repoName, "source-repo", p.RepositoryName, "tag", p.TagName)
-		return nil
+		return handlerrors.Skip("skip applying translate release, no translation configured in metal-robot configuration")
 	}
 
-	tag := p.TagName
-	trimmed := strings.TrimPrefix(tag, "v")
+	var (
+		tag     = p.TagName
+		trimmed = strings.TrimPrefix(tag, "v")
+	)
+
 	_, err := semver.NewVersion(trimmed)
 	if err != nil {
-		r.logger.Infow("skip applying translate release actions to aggregation repo because not a valid semver release tag", "target-repo", r.repoName, "source-repo", p.RepositoryName, "tag", p.TagName)
-		return nil //nolint:nilerr
+		return handlerrors.Skip("not adding to release vector because not a valid semver release tag: %w", err)
+	}
+
+	openPR, err := common.FindOpenReleasePR(ctx, r.client.GetV3Client(), r.client.Organization(), r.repoName, r.branch, r.branchBase)
+	if err != nil {
+		return fmt.Errorf("unable to find open release pull requests: %w", err)
+	}
+
+	if openPR != nil {
+		frozen, err := common.IsReleaseFreeze(ctx, r.client.GetV3Client(), *openPR.Number, r.client.Organization(), r.repoName)
+		if err != nil {
+			return fmt.Errorf("unable to find out if release is frozen: %w", err)
+		}
+
+		if frozen {
+			log.Info("not adding to release vector because release is currently frozen")
+
+			_, _, err = r.client.GetV3Client().Issues.CreateComment(ctx, r.client.Organization(), r.repoName, *openPR.Number, github.IssueCommentRequest{
+				Body: fmt.Sprintf(":warning: Release `%v` in repository %s (issued by @%s) was rejected because release is currently frozen. Please re-issue the release hook once this branch was merged or unfrozen.",
+					p.TagName,
+					p.RepositoryURL,
+					p.Sender,
+				),
+			})
+			if err != nil {
+				return fmt.Errorf("unable to create comment for rejected release translation: %w", err)
+			}
+
+			return nil
+		}
 	}
 
 	// preventing concurrent git repo modifications
@@ -152,7 +186,7 @@ func (r *yamlTranslateReleases) translateRelease(ctx context.Context, p *yamlTra
 
 	token, err := r.client.GitToken(ctx)
 	if err != nil {
-		return fmt.Errorf("error creating git token %w", err)
+		return fmt.Errorf("error creating git token: %w", err)
 	}
 
 	sourceRepoURL, err := url.Parse(p.RepositoryURL)
@@ -188,18 +222,18 @@ func (r *yamlTranslateReleases) translateRelease(ctx context.Context, p *yamlTra
 	for _, translation := range translations {
 		content, err := git.ReadRepoFile(sourceRepository, translation.from.file)
 		if err != nil {
-			return fmt.Errorf("error reading content from source repository file %w", err)
+			return fmt.Errorf("error reading content from source repository file: %w", err)
 		}
 
 		value, err := filepatchers.GetYAML(content, translation.from.yamlPath)
 		if err != nil {
-			return fmt.Errorf("error reading value from source repository file %w", err)
+			return fmt.Errorf("error reading value from source repository file: %w", err)
 		}
 
 		for _, patch := range translation.to {
 			err = patch.Apply(reader, writer, value)
 			if err != nil {
-				return fmt.Errorf("error applying translate updates %w", err)
+				return fmt.Errorf("error applying translate updates: %w", err)
 			}
 		}
 	}
@@ -207,30 +241,30 @@ func (r *yamlTranslateReleases) translateRelease(ctx context.Context, p *yamlTra
 	commitMessage := fmt.Sprintf(r.commitMessageTemplate, p.RepositoryName, tag)
 	hash, err := git.CommitAndPush(targetRepository, commitMessage)
 	if err != nil {
-		if errors.Is(err, git.NoChangesError) {
-			r.logger.Debugw("skip push to target repository because nothing changed", "target-repo", p.RepositoryName, "source-repo", p.RepositoryName, "release", tag)
+		if errors.Is(err, git.ErrNoChanges) {
+			log.Debug("skip push to target repository because nothing changed")
 			return nil
 		}
-		return fmt.Errorf("error pushing to target repository %w", err)
+		return fmt.Errorf("error pushing to target repository: %w", err)
 	}
 
-	r.logger.Infow("pushed to translate target repo", "target-repo", p.RepositoryName, "source-repo", p.RepositoryName, "release", tag, "branch", r.branch, "hash", hash)
+	log.Info("pushed to translate target repo", "branch", r.branch, "hash", hash)
 
 	once.Do(func() { r.lock.Unlock() })
 
-	pr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), r.repoName, &v3.NewPullRequest{
-		Title:               v3.String("Next release"),
-		Head:                v3.String(r.branch),
-		Base:                v3.String(r.branchBase),
-		Body:                v3.String(r.pullRequestTitle),
-		MaintainerCanModify: v3.Bool(true),
+	pr, _, err := r.client.GetV3Client().PullRequests.Create(ctx, r.client.Organization(), r.repoName, github.CreatePullRequest{
+		Title:               new("Next release"),
+		Head:                r.branch,
+		Base:                r.branchBase,
+		Body:                new(r.pullRequestTitle),
+		MaintainerCanModify: new(true),
 	})
 	if err != nil {
 		if !strings.Contains(err.Error(), "A pull request already exists") {
 			return err
 		}
 	} else {
-		r.logger.Infow("created pull request", "target-repo", p.RepositoryName, "url", pr.GetURL())
+		log.Info("created pull request", "url", pr.GetURL())
 	}
 
 	return nil

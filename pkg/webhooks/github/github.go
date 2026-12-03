@@ -1,50 +1,34 @@
 package github
 
 import (
-	"context"
-	"errors"
+	"fmt"
+	"log/slog"
 	"net/http"
 
-	ghwebhooks "github.com/go-playground/webhooks/v6/github"
+	"github.com/google/go-github/v93/github"
+	"github.com/metal-stack/metal-lib/pkg/pointer"
 	"github.com/metal-stack/metal-robot/pkg/clients"
 	"github.com/metal-stack/metal-robot/pkg/config"
-	"github.com/metal-stack/metal-robot/pkg/webhooks/github/actions"
-	"go.uber.org/zap"
+	"github.com/metal-stack/metal-robot/pkg/webhooks/handlers"
 )
 
-var listenEvents = []ghwebhooks.Event{
-	ghwebhooks.ReleaseEvent,
-	ghwebhooks.PullRequestEvent,
-	ghwebhooks.PushEvent,
-	ghwebhooks.IssuesEvent,
-	ghwebhooks.IssueCommentEvent,
-	ghwebhooks.RepositoryEvent,
-}
-
 type Webhook struct {
-	logger *zap.SugaredLogger
-	cs     clients.ClientMap
-	hook   *ghwebhooks.Webhook
-	a      *actions.WebhookActions
+	logger   *slog.Logger
+	secret   string
+	registry *handlers.Registry
 }
 
 // NewGithubWebhook returns a new webhook controller
-func NewGithubWebhook(logger *zap.SugaredLogger, w config.Webhook, cs clients.ClientMap) (*Webhook, error) {
-	hook, err := ghwebhooks.New(ghwebhooks.Options.Secret(w.Secret))
-	if err != nil {
-		return nil, err
-	}
-
-	a, err := actions.InitActions(logger, cs, w.Actions)
+func NewGithubWebhook(logger *slog.Logger, cfg config.Webhook, clients clients.ClientMap) (*Webhook, error) {
+	registry, err := initHandlers(logger, clients, cfg.ServePath, cfg.Actions)
 	if err != nil {
 		return nil, err
 	}
 
 	controller := &Webhook{
-		logger: logger,
-		cs:     cs,
-		hook:   hook,
-		a:      a,
+		logger:   logger,
+		secret:   cfg.Secret,
+		registry: registry,
 	}
 
 	return controller, nil
@@ -52,45 +36,102 @@ func NewGithubWebhook(logger *zap.SugaredLogger, w config.Webhook, cs clients.Cl
 
 // Handle handles github webhook events
 func (w *Webhook) Handle(response http.ResponseWriter, request *http.Request) {
-	payload, err := w.hook.Parse(request, listenEvents...)
+	payload, err := github.ValidatePayload(request, []byte(w.secret))
 	if err != nil {
-		if errors.Is(err, ghwebhooks.ErrEventNotFound) {
-			w.logger.Warnw("received unregistered github event", "error", err)
-			response.WriteHeader(http.StatusOK)
-		} else {
-			w.logger.Errorw("received malformed github event", "error", err)
-			response.WriteHeader(http.StatusInternalServerError)
-		}
-		return
+		w.logger.Error("received invalid github event", "error", err)
+		response.WriteHeader(http.StatusInternalServerError)
 	}
 
-	ctx := context.Background()
-	switch payload := payload.(type) {
-	case ghwebhooks.ReleasePayload:
-		w.logger.Debugw("received release event")
-		// nolint:contextcheck
-		go w.a.ProcessReleaseEvent(ctx, &payload)
-	case ghwebhooks.PullRequestPayload:
-		w.logger.Debugw("received pull request event")
-		// nolint:contextcheck
-		go w.a.ProcessPullRequestEvent(ctx, &payload)
-	case ghwebhooks.PushPayload:
-		w.logger.Debugw("received push event")
-		// nolint:contextcheck
-		go w.a.ProcessPushEvent(ctx, &payload)
-	case ghwebhooks.IssuesPayload:
-		w.logger.Debugw("received issues event")
-	case ghwebhooks.IssueCommentPayload:
-		w.logger.Debugw("received issue comment event")
-		// nolint:contextcheck
-		go w.a.ProcessIssueCommentEvent(ctx, &payload)
-	case ghwebhooks.RepositoryPayload:
-		w.logger.Debugw("received repository event")
-		// nolint:contextcheck
-		go w.a.ProcessRepositoryEvent(ctx, &payload)
-	default:
-		w.logger.Warnw("missing handler", "payload", payload)
+	event, err := github.ParseWebHook(github.WebHookType(request), payload)
+	if err != nil {
+		w.logger.Error("received unrecognized github event type", "error", err)
+		response.WriteHeader(http.StatusInternalServerError)
 	}
+
+	logger := w.logger.With("github-event-type", fmt.Sprintf("%T", event))
+
+	// as we need to fulfill the time constraint for webhooks, we run all actions async
+	go func() {
+		switch event := event.(type) {
+		case *github.ReleaseEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Org.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+				"github-release-name", pointer.SafeDeref(event.Release.Name),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.PullRequestEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Organization.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+				"github-pull-request-url", pointer.SafeDeref(event.PullRequest.HTMLURL),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.PushEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Organization.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+				"github-ref", pointer.SafeDeref(event.Ref),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.IssuesEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Org.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+				"github-issue-number", pointer.SafeDeref(event.Issue.Number),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.IssueCommentEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Organization.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+				"github-issue-number", pointer.SafeDeref(event.Issue.Number),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.RepositoryEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Org.Login),
+				"github-repository-url", pointer.SafeDeref(event.Repo.HTMLURL),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		case *github.ProjectV2ItemEvent:
+			logger = logger.With(
+				"github-event-action", pointer.SafeDeref(event.Action),
+				"github-user", pointer.SafeDeref(event.Sender.Login),
+				"github-organization-name", pointer.SafeDeref(event.Org.Login),
+				"github-v2-item-content-type", pointer.SafeDeref(event.ProjectV2Item.ContentType),
+			)
+
+			w.registry.RunHandlers(logger, request.URL.Path, event)
+
+		default:
+			w.logger.Warn("missing handler for webhook event", "event-type", github.WebHookType(request))
+		}
+	}()
 
 	response.WriteHeader(http.StatusOK)
 }
