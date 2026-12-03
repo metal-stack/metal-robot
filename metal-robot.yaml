@@ -150,6 +150,12 @@ clients:
       file: "release.yaml"
       yaml-path: "docker-images.metal-stack.kubernetes.metal-ccm.tag"
 
+  metallb-health-sidecar:
+  - type: yaml-path-version-patch
+    args:
+      file: "release.yaml"
+      yaml-path: "docker-images.metal-stack.kubernetes.metallb-health-sidecar.tag"
+
   kubernetes-splunk-audit-webhook:
   - type: yaml-path-version-patch
     args:
